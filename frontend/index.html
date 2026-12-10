@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prediksi Pembatalan Pesanan — Food Delivery Churn</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+  <div id="app" class="container">
+    <header class="header">
+      <div>
+        <span class="badge-tech">PyTorch (.pth) • FastAPI • Vue.js 3</span>
+        <h1>Prediksi Potensi Pembatalan Pesanan</h1>
+        <p class="subtitle">
+          Simulasi Deteksi Risiko <em>Customer Churn</em> Real-Time pada Layanan Pesan-Antar Makanan
+        </p>
+      </div>
+      <div class="health-card" :class="health.model_loaded ? 'ok' : 'err'">
+        <div class="health-dot"></div>
+        <div>
+          <strong>{{ health.model_loaded ? 'Model Aktif' : 'Model Belum Dimuat' }}</strong>
+          <div class="health-meta" v-if="health.model_loaded">
+            {{ health.model_file }} • ROC-AUC: {{ health.metrics?.roc_auc ?? '-' }} • Test Acc: {{ health.metrics?.test_acc ?? '-' }}%
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="grid">
+      <section class="card">
+        <div class="card-header">
+          <h2>Parameter Simulasi Pesanan</h2>
+          <div class="presets">
+            <button type="button" class="btn-preset" @click="applyPreset('low')">Skenario Aman</button>
+            <button type="button" class="btn-preset" @click="applyPreset('medium')">Risiko Sedang</button>
+            <button type="button" class="btn-preset danger" @click="applyPreset('high')">Risiko Tinggi</button>
+          </div>
+        </div>
+
+        <form @submit.prevent="submitPrediction" class="form-grid">
+          <div class="form-group">
+            <label for="distance">Jarak Pengantaran (km)</label>
+            <input id="distance" type="number" step="0.1" min="0.1" max="100" v-model.number="form.Distance_km" required />
+          </div>
+
+          <div class="form-group">
+            <label for="hour">Jam Pemesanan (0–23)</label>
+            <input id="hour" type="number" min="0" max="23" v-model.number="form.Order_Hour" required />
+          </div>
+
+          <div class="form-group">
+            <label for="prep">Estimasi Persiapan Resto (menit)</label>
+            <input id="prep" type="number" min="1" max="180" v-model.number="form.Estimated_Prep_Time" required />
+          </div>
+
+          <div class="form-group">
+            <label for="delivery">Total Estimasi Pengantaran (menit)</label>
+            <input id="delivery" type="number" min="1" max="300" v-model.number="form.Estimated_Delivery_Time" required />
+          </div>
+
+          <div class="form-group">
+            <label for="weather">Kondisi Cuaca</label>
+            <select id="weather" v-model="form.Weather">
+              <option value="Clear">Clear (Cerah)</option>
+              <option value="Cloudy">Cloudy (Berawan)</option>
+              <option value="Rainy">Rainy (Hujan)</option>
+              <option value="Stormy">Stormy (Badai)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="traffic">Tingkat Lalu Lintas</label>
+            <select id="traffic" v-model="form.Traffic_Level">
+              <option value="Low">Low (Lancar)</option>
+              <option value="Medium">Medium (Sedang)</option>
+              <option value="High">High (Macet)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="payment">Metode Pembayaran</label>
+            <select id="payment" v-model="form.Payment_Method">
+              <option value="E-Wallet">E-Wallet</option>
+              <option value="COD">COD (Bayar di Tempat)</option>
+              <option value="Card">Card (Kartu)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="prev">Riwayat Pembatalan Pelanggan</label>
+            <input id="prev" type="number" min="0" max="50" v-model.number="form.Prev_Cancellations" required />
+          </div>
+
+          <div class="form-group full-width">
+            <label for="value">Nilai Pesanan (IDR)</label>
+            <input id="value" type="number" min="1000" step="1000" v-model.number="form.Order_Value_IDR" required />
+          </div>
+
+          <div class="form-actions full-width">
+            <button type="submit" class="btn-primary" :disabled="loading">
+              {{ loading ? 'Memproses Prediksi...' : 'Analisis Risiko Pembatalan' }}
+            </button>
+          </div>
+        </form>
+
+        <p v-if="errorMsg" class="error-banner">{{ errorMsg }}</p>
+      </section>
+
+      <section class="card result-card">
+        <h2>Hasil Analisis Model PyTorch</h2>
+
+        <div v-if="!result" class="empty-state">
+          <p>Isi parameter pesanan di sebelah kiri atau pilih salah satu skenario cepat, lalu klik <strong>Analisis Risiko Pembatalan</strong>.</p>
+        </div>
+
+        <div v-else class="result-content">
+          <div class="status-banner" :class="riskClass(result.risk_level)">
+            <div>
+              <span class="status-label">{{ result.status_label }}</span>
+              <div class="risk-pill">Risiko {{ result.risk_level }}</div>
+            </div>
+            <div class="prob-big">{{ result.probability_percent }}%</div>
+          </div>
+
+          <div class="progress-wrapper">
+            <div class="progress-bar">
+              <div
+                class="progress-fill"
+                :class="riskClass(result.risk_level)"
+                :style="{ width: result.probability_percent + '%' }"
+              ></div>
+            </div>
+            <div class="progress-scale">
+              <span>0% (Aman)</span>
+              <span>50% (Ambang Batas)</span>
+              <span>100% (Batal)</span>
+            </div>
+          </div>
+
+          <div class="recommendation-box">
+            <h3>Rekomendasi Tindakan Operasional</h3>
+            <p>{{ result.recommendation }}</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <section class="card history-card" v-if="history.length > 0">
+      <h2>Riwayat Simulasi Sesi Ini</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu</th>
+              <th>Jarak</th>
+              <th>Cuaca / Lalu Lintas</th>
+              <th>Pembayaran</th>
+              <th>Riwayat Batal</th>
+              <th>Probabilitas</th>
+              <th>Status & Risiko</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(item, idx) in history" :key="idx">
+              <td>{{ item.timestamp }}</td>
+              <td>{{ item.input.Distance_km }} km</td>
+              <td>{{ item.input.Weather }} / {{ item.input.Traffic_Level }}</td>
+              <td>{{ item.input.Payment_Method }}</td>
+              <td>{{ item.input.Prev_Cancellations }}x</td>
+              <td><strong>{{ item.output.probability_percent }}%</strong></td>
+              <td>
+                <span class="tag" :class="riskClass(item.output.risk_level)">
+                  {{ item.output.status_label }} ({{ item.output.risk_level }})
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
